@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="margin:0;font-family:sans-serif;color:#888">
+  <button id="start">Start interview room</button>
+  <button id="stop" disabled>End</button>
+  <h2 id="time" style="margin:6px 0">00:00</h2>
+  <p id="msg">Camera and entire screen share are required.</p>
+  <video id="cam" autoplay muted playsinline width="220"></video>
+  <video id="screen" autoplay muted playsinline width="220"></video>
+
+<script type="module">
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+// Your screen range is learned at the start. These are the extra margins outside it.
+const TURN_MARGIN = 0.1;   // head left or right: smaller = stricter
+const SIDE_MARGIN = 0.25;  // eyes left or right: smaller = stricter
+const UP_MARGIN = 0.25;    // eyes up: smaller = stricter
+const WAIT_MS = 1500;      // how long a problem must last
+const STEP_MS = 3500;      // time for each setup point
+const STEPS = ["CENTRE", "TOP LEFT corner", "TOP RIGHT corner",
+               "BOTTOM RIGHT corner", "BOTTOM LEFT corner"];
+// Looking down (keyboard) is always allowed
+
+const $ = (id) => document.getElementById(id);
+const send = (type, data) =>
+  parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+const report = (status, reason = "") =>
+  send("streamlit:setComponentValue", { value: { status, reason }, dataType: "json" });
+
+send("streamlit:componentReady", { apiVersion: 1 });
+send("streamlit:setFrameHeight", { height: 520 });
+
+let detector, cam, screen, timer, badSince, startedAt;
+let samples = [], range = null, liveAt = 0;
+
+function clock() {
+  const s = liveAt ? Math.floor((Date.now() - liveAt) / 1000) : 0;
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+
+function stopTracks() {
+  [cam, screen].forEach((s) => s && s.getTracks().forEach((t) => t.stop()));
+}
+
+function finish(reason) {
+  clearInterval(timer);
+  stopTracks();
+  reason += " (time: " + clock() + ")";
+  $("msg").textContent = "Interview ended: " + reason;
+  $("start").disabled = false;
+  $("stop").disabled = true;
+  report("ended", reason);
+}
+
+function check() {
+  if (screen.getVideoTracks()[0].readyState !== "live") return finish("Screen sharing stopped");
+  if (cam.getVideoTracks()[0].readyState !== "live") return finish("Camera stopped");
+  const step = Math.floor((Date.now() - startedAt) / STEP_MS);
+  const calibrating = step < STEPS.length;
+  $("time").textContent = clock();
+  if (!calibrating && !parent.document.hasFocus()) return finish("You left the interview window");
+
+  const result = detector.detectForVideo($("cam"), performance.now());
+  const faces = result.faceLandmarks;
+  let issue = "", now = null;
+  if (faces.length === 0) issue = "Face not visible";
+  else if (faces.length > 1) issue = "More than one person";
+  else {
+    const nose = faces[0][1], eyeA = faces[0][33], eyeB = faces[0][263];
+    const eye = {};
+    result.faceBlendshapes[0].categories.forEach((c) => (eye[c.categoryName] = c.score));
+    now = {
+      turn: (nose.x - (eyeA.x + eyeB.x) / 2) / (eyeB.x - eyeA.x),
+      side: (eye.eyeLookOutLeft + eye.eyeLookInRight - eye.eyeLookOutRight - eye.eyeLookInLeft) / 2,
+      up: (eye.eyeLookUpLeft + eye.eyeLookUpRight) / 2,
+    };
+  }
+
+  if (calibrating) {
+    // skip the first 1.5 seconds of each step, while the eyes are still moving
+    if (now && (Date.now() - startedAt) % STEP_MS > 1500) samples.push(now);
+    $("msg").textContent = "Setup " + (step + 1) + "/" + STEPS.length +
+      ": look at the " + STEPS[step] + " of your screen";
+    return;
+  }
+  if (!range) {
+    if (samples.length < 10) return finish("Face not visible during setup");
+    const low = (key) => Math.min(...samples.map((v) => v[key]));
+    const high = (key) => Math.max(...samples.map((v) => v[key]));
+    range = { turnLow: low("turn"), turnHigh: high("turn"),
+              sideLow: low("side"), sideHigh: high("side"), upHigh: high("up") };
+    liveAt = Date.now();
+    report("live");
+  }
+
+  if (now) {
+    $("msg").textContent = "Live. Keep your eyes on the screen.";
+    if (now.turn < range.turnLow - TURN_MARGIN || now.turn > range.turnHigh + TURN_MARGIN)
+      issue = "Head turned away";
+    else if (now.side < range.sideLow - SIDE_MARGIN || now.side > range.sideHigh + SIDE_MARGIN)
+      issue = "Eyes looked left or right";
+    else if (now.up > range.upHigh + UP_MARGIN)
+      issue = "Eyes looked up, above the screen";
+  }
+
+  if (!issue) { badSince = 0; return; }
+  badSince = badSince || Date.now();
+  if (Date.now() - badSince > WAIT_MS) finish(issue);
+}
+
+$("start").onclick = async () => {
+  try {
+    $("start").disabled = true;
+    // Ask for the screen first: the browser only allows this right after a click
+    screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    if (screen.getVideoTracks()[0].getSettings().displaySurface !== "monitor") {
+      throw new Error("Please select Entire Screen");
+    }
+    cam = await navigator.mediaDevices.getUserMedia({ video: true });
+    $("cam").srcObject = cam;
+    $("screen").srcObject = screen;
+    await $("cam").play();
+
+    $("msg").textContent = "Loading face check...";
+    const { FaceLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
+    const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+    detector = await FaceLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: MODEL },
+      runningMode: "VIDEO",
+      numFaces: 2,
+      outputFaceBlendshapes: true,
+    });
+
+    badSince = 0;
+    startedAt = Date.now();
+    samples = [];
+    range = null;
+    liveAt = 0;
+    $("time").textContent = "00:00";
+    $("stop").disabled = false;
+    timer = setInterval(check, 300);
+  } catch (error) {
+    stopTracks();
+    $("start").disabled = false;
+    $("msg").textContent = "Could not start: " + error.message;
+  }
+};
+
+$("stop").onclick = () => finish("You ended the interview");
+</script>
+</body>
+</html>

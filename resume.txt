@@ -1,0 +1,13 @@
+Name: Test Student
+Email: test.student@example.com
+Education: B.Tech (CSE), 2nd year
+
+Skills:
+Python basics, HTML
+
+Projects:
+1. Simple Calculator - a Python program for basic math operations
+2. Student Marks Tracker - stores marks and finds the average
+
+Strengths:
+Quick learner, interested in AI

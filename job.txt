@@ -1,0 +1,2 @@
+Role: Python Intern
+Required: Python, Git, APIs, SQL, communication
