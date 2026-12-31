@@ -2,6 +2,9 @@
 
 Don't just list a skill on your resume. Prove it.
 
+<img width="1763" height="843" alt="image" src="https://github.com/user-attachments/assets/7d78df13-79ed-4766-b403-edfa656719cb" />
+
+
 ProveIt is an AI agent that helps students practise for interviews. It is a learning project built with Python, Streamlit, the Gemini API and MediaPipe.
 
 ## Features
